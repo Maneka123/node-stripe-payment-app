@@ -1,0 +1,26 @@
+001
+
+mongodb username:manekaa
+mongodb password:maneka123
+
+002
+
+ngrok http 3000
+
+003
+
+endpoint url:https://..............ngrok-free-app/api/webhook
+
+004
+
+on stripe dashboard:
+developers>webhooks>add endpoint>endpoint url:____________>select events > add endpoint>get webhook key
+
+005
+
+vercel dev
+to run app locally
+
+006
+
+mongodb clusters > browse collections

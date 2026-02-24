@@ -1,0 +1,251 @@
+Phase 1: Setup Your Project Locally
+
+This is where you create your Node.js + Stripe + MongoDB app locally. You only need ngrok temporarily for testing webhooks.
+
+1️⃣ Create a new folder and initialize Node
+mkdir stripe-vercel-app
+cd stripe-vercel-app
+npm init -y
+2️⃣ Install dependencies
+npm install stripe dotenv mongodb express
+3️⃣ Create folder structure
+mkdir api public
+touch .env
+4️⃣ Configure .env
+STRIPE_SECRET_KEY=sk_test_XXXXXXXXXXXXXXXXXXXXXXXX
+STRIPE_WEBHOOK_SECRET=whsec_XXXXXXXXXXXXXXXXXXXXX
+MONGO_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/stripe-demo?retryWrites=true&w=majority
+
+Replace <username> and <password> with your MongoDB Atlas credentials.
+
+Initially, you don’t have the webhook secret yet—we’ll get it with ngrok in the next step.
+
+Phase 2: Create Node.js API Files
+
+Create three API files inside api/.
+
+1️⃣ api/create-payment.js
+import Stripe from "stripe";
+import dotenv from "dotenv";
+
+dotenv.config();
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") return res.status(405).end("Method Not Allowed");
+
+  try {
+    const paymentIntent = await stripe.paymentIntents.create({
+      amount: 1000, // $10
+      currency: "usd",
+      automatic_payment_methods: { enabled: true }
+    });
+
+    res.status(200).json({ clientSecret: paymentIntent.client_secret });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+2️⃣ api/webhook.js
+import Stripe from "stripe";
+import dotenv from "dotenv";
+import { MongoClient } from "mongodb";
+
+dotenv.config();
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const uri = process.env.MONGO_URI;
+
+export const config = {
+  api: {
+    bodyParser: false // Required for Stripe webhooks
+  }
+};
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") return res.status(405).end("Method Not Allowed");
+
+  const sig = req.headers["stripe-signature"];
+  let event;
+
+  try {
+    const buf = await buffer(req);
+    event = stripe.webhooks.constructEvent(buf, sig, process.env.STRIPE_WEBHOOK_SECRET);
+  } catch (err) {
+    return res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+
+  const client = new MongoClient(uri);
+  try {
+    await client.connect();
+    const db = client.db("stripe-demo");
+    const collection = db.collection("payments");
+
+    await collection.insertOne({ event, createdAt: new Date() });
+  } finally {
+    await client.close();
+  }
+
+  res.json({ received: true });
+}
+
+// Helper to read raw body
+async function buffer(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+3️⃣ api/check-payment.js
+import { MongoClient } from "mongodb";
+import dotenv from "dotenv";
+
+dotenv.config();
+const uri = process.env.MONGO_URI;
+
+export default async function handler(req, res) {
+  const client = new MongoClient(uri);
+  try {
+    await client.connect();
+    const db = client.db("stripe-demo");
+    const collection = db.collection("payments");
+
+    const lastPayment = await collection.find().sort({ createdAt: -1 }).limit(1).toArray();
+
+    if (!lastPayment.length) return res.json({ status: "none" });
+
+    const event = lastPayment[0].event;
+    let status = "other";
+
+    if (event.type === "payment_intent.succeeded") status = "succeeded";
+    else if (event.type === "payment_intent.payment_failed") status = "failed";
+    else status = "processing";
+
+    res.json({ status });
+  } catch (err) {
+    res.status(500).json({ status: "error" });
+  } finally {
+    await client.close();
+  }
+}
+Phase 3: Frontend (Stripe Elements)
+public/index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stripe Payment Demo</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+#st-payment-form { max-width:500px; margin:100px auto; padding:20px; border:1px solid #ddd; border-radius:8px; }
+#error-message { color:red; margin-top:10px; }
+</style>
+</head>
+<body>
+
+<div class="container">
+<form id="st-payment-form">
+<div id="payment-element"></div>
+<button type="submit" class="btn btn-primary mt-3 w-100">Pay Now</button>
+<div id="error-message"></div>
+</form>
+</div>
+
+<script src="https://js.stripe.com/v3/"></script>
+<script>
+document.addEventListener("DOMContentLoaded", async () => {
+    const stripe = Stripe("pk_test_XXXXXXXXXXXXXXXXXXXX"); // your public key
+    const form = document.getElementById("st-payment-form");
+    const errorMessage = document.getElementById("error-message");
+    let elements;
+
+    async function initialize() {
+        const response = await fetch("/api/create-payment", { method:"POST", headers:{"Content-Type":"application/json"} });
+        const data = await response.json();
+        if (!data.clientSecret) {
+            errorMessage.textContent = "Error: clientSecret not received";
+            return;
+        }
+        elements = stripe.elements({ clientSecret: data.clientSecret });
+        const paymentElement = elements.create("payment");
+        paymentElement.mount("#payment-element");
+    }
+
+    form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+
+        const { error, paymentIntent } = await stripe.confirmPayment({
+            elements,
+            redirect: 'if_required'
+        });
+
+        if (error) {
+            errorMessage.textContent = "⚠️ Payment is processing. Please wait...";
+            alert("⚠️ Payment is being processed. You will see confirmation shortly.");
+
+            let attempts = 0;
+            const checkStatus = async () => {
+                while (attempts < 15) {
+                    const res = await fetch("/api/check-payment");
+                    const data = await res.json();
+                    if (data.status === "succeeded") { alert("✅ Payment Succeeded!"); return; }
+                    else if (data.status === "failed") { alert("❌ Payment failed."); return; }
+                    attempts++;
+                    await new Promise(r => setTimeout(r, 2000));
+                }
+                alert("⚠️ Payment is still processing. Check later.");
+            };
+            checkStatus();
+            return;
+        }
+
+        if (paymentIntent && paymentIntent.status === "succeeded") {
+            alert("✅ Payment Succeeded!");
+        }
+    });
+
+    initialize();
+});
+</script>
+</body>
+</html>
+Phase 4: Test Webhooks with ngrok (Before Vercel)
+
+Start local server (optional if using Vercel, for local testing you can use Express):
+
+npx vercel dev
+
+This runs your API at http://localhost:3000
+
+Open a new terminal and run ngrok to expose your local webhook:
+
+ngrok http 3000
+
+You’ll get a public URL like https://abcd1234.ngrok.io
+
+Go to Stripe Dashboard → Developers → Webhooks → Add endpoint
+
+URL: https://abcd1234.ngrok.io/api/webhook
+
+Select "receive all events" for testing.
+
+Stripe will generate a Webhook Secret (whsec_...). Copy it to your .env as STRIPE_WEBHOOK_SECRET.
+
+✅ After you deploy to Vercel, you can create a permanent webhook URL with https://your-app.vercel.app/api/webhook and update Stripe.
+
+Phase 5: Deploy to Vercel
+vercel login
+vercel
+
+Set Environment Variables in Vercel:
+
+STRIPE_SECRET_KEY
+
+STRIPE_WEBHOOK_SECRET (if you use permanent webhook URL)
+
+MONGO_URI
+
+Done! Your app is live.
+
+I can also make a single script of commands to create the whole project from scratch in one go, including folder creation, npm install, and template files.
+
+Do you want me to make that one-liner setup script next?
