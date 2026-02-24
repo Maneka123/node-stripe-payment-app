@@ -1,14 +1,2 @@
-# Node.js
-node_modules/
-npm-debug.log
-.env
 .vercel
-# IDEs and editors
-.vscode/
-.idea/
-
-# MongoDB data
-data/
-
-# Other possible files to ignore
-.DS_Store
+.env
