@@ -12,8 +12,7 @@ npm install stripe dotenv mongodb express
 mkdir api public
 touch .env
 4️⃣ Configure .env
-STRIPE_SECRET_KEY=sk_test_XXXXXXXXXXXXXXXXXXXXXXXX
-STRIPE_WEBHOOK_SECRET=whsec_XXXXXXXXXXXXXXXXXXXXX
+
 MONGO_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/stripe-demo?retryWrites=true&w=majority
 
 Replace <username> and <password> with your MongoDB Atlas credentials.
